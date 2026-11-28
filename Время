@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         777 + Ai
+// @name         777+Ai
 // @namespace    http://tampermonkey.net/
-// @version      1.7
-// @description  Только красный календарь под MOTD, без ссылок и панелей
+// @version      2.0
+// @description  Красный календарь под MOTD: гарантированно влезает в экран
 // @match        *://*.drednot.io/*
 // @grant        none
 // @run-at       document-idle
@@ -12,7 +12,10 @@
 'use strict';
 
 /* ---------- НАСТРОЙКИ ---------- */
-const GUI_OFFSET_Y = 10;   // отступ оверлея ниже панели MOTD
+const GUI_OFFSET_Y = 10;      // отступ оверлея ниже панели MOTD
+const BASE_FONT    = 13;      // базовый размер шрифта
+const SIDE_MARGIN  = 10;      // отступ текста от краёв экрана
+const MIN_FONT     = 6;       // минимальный размер шрифта
 
 /* ---------- ПРАЗДНИКИ ---------- */
 function easter(y){
@@ -119,7 +122,7 @@ function buildText(){
     calLines.push(currentLine);
   }
 
-  // ПРАВАЯ ЧАСТЬ (ИНФОРМАЦИЯ) — без ссылки
+  // ПРАВАЯ ЧАСТЬ (ИНФОРМАЦИЯ)
   const h=nearestHoliday(msk);
   let hName=h?h.n:"";
   let hDate="";
@@ -159,18 +162,22 @@ overlay.style.cssText=`
   position:fixed;
   z-index:999999;
   color:#ff2222;
-  font:13px monospace;
+  font:${BASE_FONT}px monospace;
   white-space:pre;
   pointer-events:none;
   text-shadow:0 0 2px rgba(0,0,0,0.9);
   line-height:1.25;
-  transform:translateX(-50%);
-  transition:left 0.1s ease-out, top 0.1s ease-out;
+  left:0;
+  top:0;
 `;
 document.body.appendChild(overlay);
 
-/* ---------- УБИЙЦА ЗЕЛЁНОЙ ПАНЕЛИ ИЗ СТАРЫХ ВЕРСИЙ ---------- */
-function killOldPanel(){
+/* ---------- ЧИСТКА ДУБЛЕЙ ---------- */
+function killDuplicates(){
+  const all=document.querySelectorAll('#calendar-overlay');
+  for(const el of all){
+    if(el!==overlay) el.remove();
+  }
   const old=document.getElementById('motd-gui');
   if(old) old.remove();
 }
@@ -199,13 +206,51 @@ function viewportRect(el){
   return r;
 }
 
-/* ---------- ПОЗИЦИЯ: по центру MOTD, снизу под ним ---------- */
+/* ---------- ПОЗИЦИЯ И МАСШТАБ ---------- */
+function realWidth(){ return overlay.getBoundingClientRect().width; }
+
 function moveGui(){
+  const availW=window.innerWidth-SIDE_MARGIN*2;
+  const availH=window.innerHeight-SIDE_MARGIN;
+
+  // 1) подбор шрифта: меряем реальную ширину и уменьшаем, пока не влезет
+  overlay.style.fontSize=BASE_FONT+'px';
+  let w=realWidth();
+  if(w>availW){
+    // грубый расчёт сверху, потом уточняем шагами по 0.25px
+    let fs=BASE_FONT*availW/w;
+    overlay.style.fontSize=Math.max(MIN_FONT, fs)+'px';
+    w=realWidth();
+    let guard=0;
+    while(w>availW && parseFloat(overlay.style.fontSize)>MIN_FONT && guard<40){
+      fs-=0.25;
+      overlay.style.fontSize=Math.max(MIN_FONT, fs)+'px';
+      w=realWidth();
+      guard++;
+    }
+  }
+
+  // 2) центр: от панели MOTD, но края зажаты жёстко — правый край не может выйти за экран
+  let motdRect=null;
   const motd=findMotdBox();
-  if(!motd) return;
-  const r=viewportRect(motd);
-  overlay.style.left=(r.left+r.width/2)+'px';
-  overlay.style.top =(r.bottom+GUI_OFFSET_Y)+'px';
+  if(motd){
+    const r=viewportRect(motd);
+    if(r.width>5) motdRect=r;
+  }
+  let cx=motdRect ? motdRect.left+motdRect.width/2 : window.innerWidth/2;
+
+  let left=cx-w/2;
+  if(left<SIDE_MARGIN) left=SIDE_MARGIN;
+  if(left+w>window.innerWidth-SIDE_MARGIN) left=window.innerWidth-SIDE_MARGIN-w;
+  // если текст всё равно шире экрана (даже после ужатия) — прижимаем к левому краю
+  if(w>availW) left=SIDE_MARGIN;
+  overlay.style.left=left+'px';
+
+  // 3) вертикаль: под MOTD, низ не вылетает за экран
+  let top=motdRect ? motdRect.bottom+GUI_OFFSET_Y : SIDE_MARGIN;
+  const h=overlay.getBoundingClientRect().height;
+  if(top+h>availH) top=Math.max(SIDE_MARGIN, availH-h);
+  overlay.style.top=top+'px';
 }
 
 // Реакция на изменение размера MOTD
@@ -223,7 +268,7 @@ function ensureObserver(){
 /* ---------- ОБНОВЛЕНИЕ ---------- */
 let lastText="";
 function tick(){
-  killOldPanel();
+  killDuplicates();
   const t=buildText();
   if(t!==lastText){
     lastText=t;
